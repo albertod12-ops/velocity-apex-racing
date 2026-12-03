@@ -14,6 +14,9 @@ import {
 } from './render.js';
 import { renderHud, renderMenu, renderResults, menuButtons } from './hud.js';
 import { parseShotQuery, buildShot } from './demo.js';
+import { makeTimeTrial, startLap, noteSample, closeLap, ghostGap } from './timetrial.js';
+import { makeChampionship, recordRound, table as champTable } from './championship.js';
+import { makeWeather, setRain, updateWeather, drawWeather } from './weather.js';
 
 export function startApexFoundry(canvas) {
   const ctx = canvas.getContext('2d');
@@ -26,6 +29,18 @@ export function startApexFoundry(canvas) {
   const query = parseShotQuery(window.location.search);
   const effects = createEffects(query.seed);
 
+  // Optional modes, all off by default: ?timetrial=1 records lap traces and
+  // a ghost, ?champ=1 keeps a 3-round championship, ?weather=1 adds rain.
+  // With no flags the game below is exactly the shipped behaviour.
+  const params = new URLSearchParams(window.location.search);
+  const ttOn = params.get('timetrial') === '1';
+  const champOn = params.get('champ') === '1';
+  const wxOn = params.get('weather') === '1';
+  const tt = ttOn ? makeTimeTrial() : null;
+  let champ = null; // built in newRace from the real car names
+  const wx = wxOn ? makeWeather(query.seed ^ 0x51ab, view.w, view.h) : null;
+  if (wx) setRain(wx, 0.55, 18);
+
   const state = {
     screen: 'menu', // menu | race
     selTrack: 0,
@@ -36,6 +51,8 @@ export function startApexFoundry(canvas) {
     shot: null,
     shotFrames: 0,
     shotWarmup: 50,
+    ttLapsSeen: 0,
+    champFiled: false,
   };
 
   // Screenshot mode: build the staged session and freeze it after its
@@ -65,7 +82,7 @@ export function startApexFoundry(canvas) {
     if (!state.session) return { screen: state.screen, session: null };
     const s = state.session;
     const p = s.cars[s.playerIndex];
-    return {
+    const snap = {
       screen: state.screen, phase: s.phase, paused: !!s.paused,
       lap: p.lap, speed: Math.round(p.speed), kmh: Math.round((p.speed / 640) * 218),
       progress: Math.round(p.progress), s: Math.round(p.s),
@@ -74,6 +91,9 @@ export function startApexFoundry(canvas) {
       lapsDone: p.lapTimes.length, finished: s.finished,
       field: s.cars.map((c) => ({ name: c.name, lap: c.lap, progress: Math.round(c.progress), speed: Math.round(c.speed), finished: c.finished })),
     };
+    if (tt) snap.ghostGapMs = ghostGap(tt, s.raceTime * 1000, p.progress);
+    if (champ) snap.champTable = champTable(champ);
+    return snap;
   };
 
   function newRace() {
@@ -89,6 +109,14 @@ export function startApexFoundry(canvas) {
     state.session = createRaceSession(track, cars, 0);
     state.session.paused = false;
     state.screen = 'race';
+    if (tt) { startLap(tt, String(state.selTrack), 0); state.ttLapsSeen = 0; }
+    if (champOn && !champ) {
+      const names = cars.map((c) => c.name);
+      if (new Set(names).size === names.length) {
+        champ = makeChampionship(names, ['Track 1', 'Track 2', 'Track 3']);
+      }
+    }
+    state.champFiled = false;
     initSkidCanvas(effects, track);
     const p = cars[0];
     camera.x = p.x; camera.y = p.y;
@@ -169,6 +197,14 @@ export function startApexFoundry(canvas) {
         : readDrivingInput(input, player, view.w, view.h, camera);
       player._braking = driving.down || driving.brake;
       stepRace(session, dt, driving, audio);
+      if (tt) {
+        const nowMs = session.raceTime * 1000;
+        noteSample(tt, nowMs, player.x, player.y, player.speed, player.progress);
+        if (player.lapTimes.length > state.ttLapsSeen) {
+          state.ttLapsSeen = player.lapTimes.length;
+          if (closeLap(tt, nowMs)) startLap(tt, String(state.selTrack), nowMs);
+        }
+      }
       // Staged drift shots: bake a skid trail + a little smoke behind the
       // player during warm-up so the drift reads in the still frame. One
       // puff every 6th frame — a chain of identical circles is not smoke.
@@ -220,7 +256,15 @@ export function startApexFoundry(canvas) {
         }
       }
     }
+    if (champ && session.phase === 'finished' && !state.champFiled) {
+      state.champFiled = true;
+      const order = [...session.cars]
+        .sort((a, b) => (b.finished - a.finished) || (b.progress - a.progress))
+        .map((c) => c.name);
+      recordRound(champ, order, null);
+    }
     stepParticles(effects, dt);
+    if (wx) updateWeather(wx, dt);
     updateCamera(camera, player, view.w, view.h, dt);
     if (session.shake > 0) {
       camera.x += (effects.rnd() - 0.5) * session.shake * 26;
@@ -243,6 +287,7 @@ export function startApexFoundry(canvas) {
     renderWorld(ctx, state.track, effects, camera, view);
     renderCars(ctx, session.cars, effects, camera, view, t, state.track);
     renderSpeedLines(ctx, player, camera, view, session.boosting);
+    if (wx) drawWeather(ctx, wx);
     if (session.phase !== 'finished') renderHud(ctx, session, view, input);
     else renderResults(ctx, session, view, input);
   }
