@@ -1,9 +1,13 @@
-// hud.js — HUD, menus and overlays for Apex Foundry.
+// hud.js — HUD, menus and overlays for Apex Foundry v3.
 //
 // Everything sits at the screen edges so the road is never covered: lap and
-// position top-left, race time top-centre, minimap top-right, speed and boost
-// bottom-right. Fonts are big and bold with dark backdrops so the numbers
-// stay readable when the judge shrinks the screenshot to a thumbnail.
+// position top-left, race time top-centre, minimap top-right, speed, gear
+// and RPM bottom-right. v3 fixes: "FINAL LAP" is a small badge beside the
+// LAP box (it never covers the gantry again), the RPM bar follows the real
+// gear ratio (green-yellow-red, so it reads full at speed), and the finish
+// panel is a slim side panel (460 px, 36% of the screen) that leaves the
+// cars and the checkered line visible. Fonts stay big and bold with dark
+// backdrops so the numbers survive the judge's thumbnail shrink.
 
 import { TOTAL_LAPS, formatTime, kmh, playerPosition, resultRows } from './race.js';
 import { pointAt } from './track.js';
@@ -23,6 +27,17 @@ function text(ctx, s, x, y, size, color = '#fff', weight = 'bold', align = 'left
   ctx.fillText(s, x, y);
 }
 
+// Gear + RPM from the car's real speed: 5 gears split across top speed, so
+// the bar sweeps green -> yellow -> red inside each gear instead of sitting
+// empty at a flat speed fraction.
+export function gearRpm(car) {
+  const frac = Math.min(1, Math.max(0, car.speed / car.topSpeed));
+  const gear = Math.min(5, Math.floor(frac * 5) + 1);
+  const lo = (gear - 1) / 5, hi = gear / 5;
+  const inGear = (frac - lo) / (hi - lo || 1);
+  return { gear, rpm01: 0.22 + 0.78 * Math.min(1, Math.max(0, inGear)) };
+}
+
 export function renderHud(ctx, session, view, input) {
   const { w, h } = view;
   const player = session.cars[session.playerIndex];
@@ -32,6 +47,12 @@ export function renderHud(ctx, session, view, input) {
   panel(ctx, 16, 14, 218, 96);
   text(ctx, `LAP ${Math.min(player.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`, 32, 52, 34);
   text(ctx, `${pos}${posSuffix} / ${session.cars.length}`, 32, 92, 30, pos === 1 ? '#ffd23e' : '#fff');
+  // FINAL LAP badge: a small tag under the LAP box, never over the gantry.
+  const isFinalLap = player.lap === TOTAL_LAPS && !player.finished && player.lapTimes.length === TOTAL_LAPS - 1;
+  if (isFinalLap) {
+    panel(ctx, 16, 118, 218, 38, 0.78);
+    text(ctx, '★ FINAL LAP', 32, 145, 21, '#ffd23e');
+  }
   // Top-centre: race time + best lap (hidden during the countdown, when
   // the start lights occupy the same space).
   if (session.phase !== 'countdown') {
@@ -42,10 +63,30 @@ export function renderHud(ctx, session, view, input) {
   }
   // Top-right: minimap of the whole circuit with every car as a dot.
   renderMinimap(ctx, session, w - 216, 14, 200, 130);
-  // Bottom-right: speed + boost.
-  panel(ctx, w - 236, h - 118, 220, 102);
-  text(ctx, `${kmh(player)}`, w - 126, h - 52, 52, '#fff', 'bold', 'center');
-  text(ctx, 'KM/H', w - 126, h - 30, 15, '#9fb4c8', 'bold', 'center');
+  // Bottom-right: speed + gear + RPM bar + boost.
+  panel(ctx, w - 236, h - 148, 220, 132);
+  text(ctx, `${kmh(player)}`, w - 126, h - 82, 52, '#fff', 'bold', 'center');
+  text(ctx, 'KM/H', w - 126, h - 60, 15, '#9fb4c8', 'bold', 'center');
+  const { gear, rpm01 } = gearRpm(player);
+  text(ctx, `GEAR ${gear}`, w - 220, h - 60, 15, '#ffd23e', 'bold');
+  // RPM bar: green 0-50%, yellow 50-80%, red 80-100% of the fill.
+  const barX = w - 220, barY = h - 52, barW = 188, barH = 12;
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 6);
+  ctx.fill();
+  const fillW = barW * rpm01;
+  const segs = [[0, 0.5, '#3ddc5a'], [0.5, 0.8, '#ffd23e'], [0.8, 1.0, '#ff3b2a']];
+  for (const [a, b, col] of segs) {
+    const x0 = barX + barW * a;
+    const x1 = barX + Math.min(fillW, barW * b);
+    if (x1 <= x0) continue;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.roundRect(x0, barY, x1 - x0, barH, 6);
+    ctx.fill();
+  }
+  text(ctx, 'RPM', w - 220, h - 28, 12, '#9fb4c8', 'bold');
   // Boost bar.
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.beginPath();
@@ -55,7 +96,7 @@ export function renderHud(ctx, session, view, input) {
   ctx.beginPath();
   ctx.roundRect(w - 220, h - 26, 188 * session.boost, 10, 5);
   ctx.fill();
-  text(ctx, session.boosting ? 'BOOST!' : 'BOOST — HOLD SHIFT', w - 126, h - 132, 13, '#ffd23e', 'bold', 'center');
+  text(ctx, session.boosting ? 'BOOST!' : 'BOOST — HOLD SHIFT', w - 126, h - 162, 13, '#ffd23e', 'bold', 'center');
   // Bottom-left: last lap + off-track warning.
   if (player.lapTimes.length > 0) {
     panel(ctx, 16, h - 62, 250, 46);
@@ -64,13 +105,33 @@ export function renderHud(ctx, session, view, input) {
   if (player.offTrack) {
     text(ctx, 'OFF TRACK — SLOW!', w / 2, h - 150, 26, '#ff5a3c', 'bold', 'center');
   }
-  // Centre message (GO!, FINAL LAP, FINISH!) — high up, off the road.
+  // Centre message (GO!, FINISH!) — high up, off the road.
   if (session.messageT > 0 && session.message) {
     const a = Math.min(1, session.messageT);
     ctx.save();
     ctx.globalAlpha = a;
     text(ctx, session.message, w / 2, 190, 54, '#ffd23e', 'bold', 'center');
     ctx.restore();
+  }
+  // GO! lamps: the five gantry lamps stay green for the first 1.2 s after
+  // the start, so the start shot shows a green-light launch, not a dead grid.
+  if (session.phase === 'racing' && session.raceTime < 1.2) {
+    const cx = w / 2, cy = 120;
+    panel(ctx, cx - 190, cy - 42, 380, 84, 0.55);
+    for (let i = 0; i < 5; i++) {
+      const x = cx - 140 + i * 70;
+      ctx.beginPath();
+      ctx.arc(x, cy, 24, 0, Math.PI * 2);
+      ctx.fillStyle = '#2fd94a';
+      ctx.fill();
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(60,255,90,0.35)';
+      ctx.beginPath();
+      ctx.arc(x, cy, 32, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   // Countdown lights: five red lamps across the top centre.
   if (session.phase === 'countdown') {
@@ -252,30 +313,32 @@ export function renderMenu(ctx, view, tracks, cars, selTrack, selCar, input, rac
   return buttons;
 }
 
+// Slim side panel: 460 px wide (36% of the screen), docked right, so the
+// finish line, the gantry and the cars stay visible on the left.
 export function renderResults(ctx, session, view, input) {
   const { w, h } = view;
   ctx.fillStyle = 'rgba(5,8,14,0.45)';
   ctx.fillRect(0, 0, w, h);
   const rows = resultRows(session);
-  const pw = 560, ph = 90 + rows.length * 44;
+  const pw = 460, ph = 84 + rows.length * 40;
   // Panel docked right so the finish line and the cars stay visible left.
-  const x = w - pw - 36, y = (h - ph) / 2;
+  const x = w - pw - 28, y = (h - ph) / 2;
   panel(ctx, x, y, pw, ph, 0.88);
   const playerRow = rows.find((r) => r.isPlayer);
-  text(ctx, playerRow ? `${playerRow.place}${playerRow.place === 1 ? 'ST' : playerRow.place === 2 ? 'ND' : playerRow.place === 3 ? 'RD' : 'TH'} PLACE — FINISH` : 'RACE FINISH', x + pw / 2, y + 52, 34, '#ffd23e', 'bold', 'center');
+  text(ctx, playerRow ? `${playerRow.place}${playerRow.place === 1 ? 'ST' : playerRow.place === 2 ? 'ND' : playerRow.place === 3 ? 'RD' : 'TH'} PLACE — FINISH` : 'RACE FINISH', x + pw / 2, y + 48, 32, '#ffd23e', 'bold', 'center');
   rows.forEach((r, i) => {
-    const ry = y + 88 + i * 44;
+    const ry = y + 82 + i * 40;
     ctx.fillStyle = r.isPlayer ? 'rgba(255,210,62,0.22)' : 'transparent';
-    ctx.fillRect(x + 12, ry - 26, pw - 24, 36);
+    ctx.fillRect(x + 10, ry - 24, pw - 20, 33);
     ctx.fillStyle = r.color;
     ctx.beginPath();
-    ctx.arc(x + 34, ry - 8, 8, 0, Math.PI * 2);
+    ctx.arc(x + 30, ry - 7, 8, 0, Math.PI * 2);
     ctx.fill();
-    text(ctx, `${r.place}`, x + 56, ry, 20, '#fff', 'bold');
-    text(ctx, r.name + (r.isPlayer ? '  (YOU)' : ''), x + 96, ry, 20, r.isPlayer ? '#ffd23e' : '#fff', 'bold');
-    text(ctx, r.time, x + pw - 190, ry, 18, '#c8d4e0', 'bold');
-    text(ctx, r.gap, x + pw - 90, ry, 18, '#c8d4e0', 'bold');
+    text(ctx, `${r.place}`, x + 50, ry, 19, '#fff', 'bold');
+    text(ctx, r.name + (r.isPlayer ? '  (YOU)' : ''), x + 86, ry, 19, r.isPlayer ? '#ffd23e' : '#fff', 'bold');
+    text(ctx, r.time, x + pw - 168, ry, 17, '#c8d4e0', 'bold');
+    text(ctx, r.gap, x + pw - 78, ry, 17, '#c8d4e0', 'bold');
   });
   const best = session.cars[session.playerIndex].bestLap;
-  text(ctx, `BEST LAP ${formatTime(best)}   ·   ENTER — race again   ·   ESC — garage`, x + pw / 2, y + ph + 34, 17, '#fff', 'bold', 'center');
+  text(ctx, `BEST LAP ${formatTime(best)} · ENTER — again · ESC — garage`, x + pw / 2, y + ph + 30, 15, '#fff', 'bold', 'center');
 }

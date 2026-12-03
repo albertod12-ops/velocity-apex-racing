@@ -137,6 +137,22 @@ export function cornerSpeed(curvature, topSpeed) {
   return Math.max(topSpeed * 0.34, Math.min(topSpeed, 620 / (k * 900 + 0.55)));
 }
 
+// Index of the tightest REAL corner: the sharpest bend whose point lies
+// more than 300 units from the start line. On the Foundry figure-eight the
+// raw curvature peak sits at the crossing, 150 units from the start —
+// staging a drift shot there puts the checkered line in the frame. The
+// hairpin (a loop end, ~870 units out) is the corner that reads.
+export function hairpinIndex(track) {
+  const p0 = track.points[0];
+  let best = 0, bestK = 0;
+  for (let i = 0; i < track.count; i++) {
+    const p = track.points[i];
+    if (Math.hypot(p.x - p0.x, p.y - p0.y) < 300) continue;
+    if (Math.abs(track.curve[i]) > bestK) { bestK = Math.abs(track.curve[i]); best = i; }
+  }
+  return best;
+}
+
 export const TRACKS = [
   {
     id: 'harbor',
@@ -144,9 +160,12 @@ export const TRACKS = [
     tag: 'Technical · 3.9 km',
     description: 'Hairpin, esses, long straight.',
     sky: '#8fc3e8',
-    grass: '#3f9e4d',
-    grassDark: '#35873f',
+    theme: 'harbor',
+    ground: '#45a24e',
+    groundDark: '#37853f',
     sand: '#c9b078',
+    water: '#1f9db4',
+    shadowLen: 0.35,
     points: [
       { x: -1500, y: 300 }, { x: -900, y: 620 }, { x: -200, y: 700 }, { x: 500, y: 560 },
       { x: 1100, y: 640 }, { x: 1650, y: 300 }, { x: 1750, y: -350 }, { x: 1300, y: -700 },
@@ -160,9 +179,11 @@ export const TRACKS = [
     tag: 'High speed · 3.2 km',
     description: 'Fast sweepers, one late kink.',
     sky: '#f2a35e',
-    grass: '#7fae4e',
-    grassDark: '#6d9c40',
-    sand: '#d8c49a',
+    theme: 'sunset',
+    ground: '#c07a3e',
+    groundDark: '#a8642f',
+    sand: '#d9b48a',
+    shadowLen: 1.6,
     points: [
       { x: -1600, y: -100 }, { x: -1200, y: 550 }, { x: -300, y: 750 }, { x: 800, y: 700 },
       { x: 1600, y: 400 }, { x: 1750, y: -150 }, { x: 1200, y: -650 }, { x: 300, y: -700 },
@@ -175,9 +196,11 @@ export const TRACKS = [
     tag: 'Twilight · 3.6 km',
     description: 'Figure-eight, steel overpass.',
     sky: '#2c3a5e',
-    grass: '#2e5d43',
-    grassDark: '#254d37',
-    sand: '#8a7a5c',
+    theme: 'foundry',
+    ground: '#22252b',
+    groundDark: '#191c21',
+    sand: '#6b6250',
+    shadowLen: 0.5,
     night: true,
     points: [
       { x: -200, y: 0 }, { x: -900, y: 550 }, { x: -1500, y: 350 }, { x: -1400, y: -350 },

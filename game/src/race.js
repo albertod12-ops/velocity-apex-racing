@@ -76,7 +76,7 @@ export function stepRace(session, dt, playerInput, audio) {
   updatePositions(session);
 
   session.cars.forEach((car, i) => {
-    if (car.finished) return;
+    if (car.finished || car.frozen) return; // frozen: a staged car (drift-shot rival in the gravel) never moves
     let input;
     if (i === session.playerIndex) {
       input = playerInput;
@@ -122,10 +122,8 @@ export function stepRace(session, dt, playerInput, audio) {
   resolveCollisions(session.cars);
   updatePositions(session);
 
-  // Lap banners.
-  if (player.lap === TOTAL_LAPS && !player.finished && player.checkpoints === 0 && player.lapTimes.length === TOTAL_LAPS - 1) {
-    if (session.messageT <= 0) { session.message = 'FINAL LAP'; session.messageT = 1.8; }
-  }
+  // (No centre-screen FINAL LAP banner: the HUD draws a small FINAL LAP
+  // badge beside the LAP box instead, so the gantry stays visible.)
   if (session.results.length === session.cars.length) {
     session.phase = 'finished';
     session.finished = true;

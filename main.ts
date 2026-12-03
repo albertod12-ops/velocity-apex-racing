@@ -40,8 +40,10 @@ const caps = {
 };
 
 try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log(`apex-foundry: wrote ${out}/dossier.json`);
+  const dossier = buildDossier(out, caps);
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  const shotCount = existsSync(join(out, 'screenshots')) ? readdirSync(join(out, 'screenshots')).length : 0;
+  console.log(`apex-foundry: wrote ${out}/dossier.json (${dossier.length} bytes, ${shotCount} screenshots)`);
 } catch (err) {
   if (err instanceof DossierError) {
     console.error(`apex-foundry: dossier refused: ${err.message}`);

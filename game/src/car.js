@@ -8,8 +8,8 @@
 
 import { pointAt, nearestOnTrack, cornerSpeed, TRACK_HALF_WIDTH, SHOULDER } from './track.js';
 
-export const CAR_LENGTH = 58;
-export const CAR_WIDTH = 30;
+export const CAR_LENGTH = 70;
+export const CAR_WIDTH = 36;
 
 export const CARS = [
   {
@@ -35,17 +35,30 @@ export const CARS = [
 ];
 
 export const RIVALS = [
-  { name: 'VEX', color: '#ff7a1a', dark: '#8a3c00', accent: '#ffe08a', skill: 0.97, topSpeed: 665 },
+  { name: 'VEX', color: '#ff7a1a', dark: '#8a3c00', accent: '#ffe08a', skill: 0.94, topSpeed: 655 },
   { name: 'NOVA', color: '#b04df0', dark: '#5b1a86', accent: '#f3c6ff', skill: 0.94, topSpeed: 650 },
   { name: 'ORION', color: '#f2c200', dark: '#7a6200', accent: '#fff3a0', skill: 0.91, topSpeed: 640 },
   { name: 'LYRA', color: '#22c8d8', dark: '#0a5e68', accent: '#c8f6ff', skill: 0.88, topSpeed: 630 },
   { name: 'JUNO', color: '#ff4d8d', dark: '#8a1440', accent: '#ffc2da', skill: 0.85, topSpeed: 620 },
 ];
 
+// Deterministic per-car lane offset: creation order is fixed (player first,
+// then rivals in order), so a module counter gives the same offsets every
+// run — no unseeded randomness anywhere in the race.
+let carSeq = 0;
+function detOffset(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return (s - Math.floor(s) - 0.5) * 110;
+}
+
 export function makeCar(spec, isPlayer) {
+  const seq = carSeq++;
   return {
     ...spec,
     isPlayer: !!isPlayer,
+    // The player's car gets +2.5% grip (v3 balance: the player should be
+    // able to fight for the podium, not trail the pack).
+    grip: spec.grip * (isPlayer ? 1.025 : 1),
     x: 0, y: 0, angle: 0,
     vx: 0, vy: 0,
     speed: 0, // forward speed along heading
@@ -64,7 +77,7 @@ export function makeCar(spec, isPlayer) {
     lapStart: 0,
     bestLap: 0,
     // AI state
-    aiOffset: (Math.random() - 0.5) * 110,
+    aiOffset: detOffset(seq),
     aiBrake: 0,
     smoke: 0,
   };
@@ -227,7 +240,7 @@ export function resolveCollisions(cars) {
       const a = cars[i], b = cars[j];
       const dx = b.x - a.x, dy = b.y - a.y;
       const d = Math.hypot(dx, dy);
-      const min = 62;
+      const min = 78;
       if (d > 0.01 && d < min) {
         const push = (min - d) / 2;
         const ux = dx / d, uy = dy / d;

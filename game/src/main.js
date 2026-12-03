@@ -10,6 +10,7 @@ import { createRaceSession, stepCountdown, stepRace } from './race.js';
 import {
   createCamera, updateCamera, createEffects, initSkidCanvas, addSkid,
   spawnSmoke, spawnSparks, spawnFlame, stepParticles, renderWorld, renderCars, renderSpeedLines,
+  CAMERA_BASE_SCALE,
 } from './render.js';
 import { renderHud, renderMenu, renderResults, menuButtons } from './hud.js';
 import { parseShotQuery, buildShot } from './demo.js';
@@ -20,7 +21,10 @@ export function startApexFoundry(canvas) {
   const input = createInput(canvas);
   const audio = createRaceAudio();
   const camera = createCamera();
-  const effects = createEffects();
+  // One seeded PRNG stream for every effect: shots are reproducible and
+  // normal play never depends on unseeded randomness.
+  const query = parseShotQuery(window.location.search);
+  const effects = createEffects(query.seed);
 
   const state = {
     screen: 'menu', // menu | race
@@ -31,18 +35,22 @@ export function startApexFoundry(canvas) {
     racesFinished: 0,
     shot: null,
     shotFrames: 0,
+    shotWarmup: 50,
   };
 
-  // Screenshot mode: build the staged session and freeze it after a short
-  // simulation so smoke, skid marks and speed lines are in the frame.
-  const query = parseShotQuery(window.location.search);
+  // Screenshot mode: build the staged session and freeze it after its
+  // (short, controlled) warm-up so smoke, skid marks and speed lines are
+  // in the frame. Audio is off in this mode: zero console errors headless.
   const autoplay = new URLSearchParams(window.location.search).get('autoplay') === '1';
   if (query.shot) {
-    const { session } = buildShot(query.shot, query.seed);
+    const { session, warmup, lookMul } = buildShot(query.shot, query.seed);
     state.session = session;
     state.track = session.track;
     state.screen = 'race';
     state.shot = query.shot;
+    state.shotWarmup = warmup ?? 50;
+    if (lookMul) camera.lookMul = lookMul;
+    audio.setEnabled(false);
     initSkidCanvas(effects, session.track);
     const player = session.cars[session.playerIndex];
     camera.x = player.x;
@@ -85,7 +93,7 @@ export function startApexFoundry(canvas) {
     const p = cars[0];
     camera.x = p.x; camera.y = p.y;
     camera.lookX = p.x; camera.lookY = p.y;
-    camera.scale = 0.55;
+    camera.scale = CAMERA_BASE_SCALE;
   }
 
   function handleMenuClick() {
@@ -145,13 +153,13 @@ export function startApexFoundry(canvas) {
     if (session.paused) return;
     // Screenshot mode: once the warm-up frames are done the scene freezes,
     // so the captured moment is exactly the staged one.
-    if (state.shot && state.shotFrames >= 50) return;
+    if (state.shot && state.shotFrames >= state.shotWarmup) return;
     const player = session.cars[session.playerIndex];
     if (session.phase === 'countdown') {
       const throttle = (isDown(input, 'KeyW', 'ArrowUp') || input.mouseDown || autoplay) ? 1 : 0;
       stepCountdown(session, dt, audio, throttle);
-      // AI rev on the grid: tiny shake, no movement.
-      if (Math.random() < 0.1) spawnSmoke(effects, player.x - 30, player.y, 0);
+      // AI rev on the grid: a rare puff, never a smoke chain.
+      if (effects.rnd() < 0.05) spawnSmoke(effects, player.x - 30, player.y, 0);
     } else if (session.phase === 'racing') {
       // ?autoplay=1, or a staged screenshot: the AI drives the player car
       // too — used by the local playtest to verify full laps, and by shots
@@ -161,28 +169,44 @@ export function startApexFoundry(canvas) {
         : readDrivingInput(input, player, view.w, view.h, camera);
       player._braking = driving.down || driving.brake;
       stepRace(session, dt, driving, audio);
-      // Staged drift shots: bake a skid trail + smoke behind the player
-      // during warm-up so the drift reads in the still frame.
-      if (state.shot && (state.shot === 'cover' || state.shot === 'drift') && state.shotFrames % 2 === 0) {
+      // Staged drift shots: bake a skid trail + a little smoke behind the
+      // player during warm-up so the drift reads in the still frame. One
+      // puff every 6th frame — a chain of identical circles is not smoke.
+      if (state.shot && (state.shot === 'cover' || state.shot === 'drift') && state.shotFrames % 6 === 0) {
         const bx = player.x - Math.cos(player.angle) * 26;
         const by = player.y - Math.sin(player.angle) * 26;
         addSkid(effects, bx, by, player.angle);
         spawnSmoke(effects, bx, by, 1);
       }
-      audio.update(Math.min(1, player.speed / 700), player.drifting, player.offTrack, session.boosting);
-      // Effects from the player and the AI.
+      audio.update(Math.min(1, player.speed / 700), player.drifting, player.offTrack, session.boosting, session.phase);
+      // Effects from the player and the AI. Smoke ONLY while drifting,
+      // wheelspinning at launch, or churning gravel — never on a clean
+      // straight (the v1 white-circle chain is gone).
+      const dustTint = session.track.theme === 'sunset' ? 'dust' : 'smoke';
       for (const car of session.cars) {
         car._braking = car.isPlayer ? driving.down || driving.brake : false;
+        if (car.frozen) {
+          // Staged gravel car: a dust haze that never moves it.
+          if (effects.rnd() < 0.4) spawnSmoke(effects, car.x, car.y, 1, 'dust');
+          continue;
+        }
         if (car.drifting) {
           const bx = car.x - Math.cos(car.angle) * 24;
           const by = car.y - Math.sin(car.angle) * 24;
           addSkid(effects, bx, by, car.angle);
-          if (Math.random() < 0.7) spawnSmoke(effects, bx, by, 1);
+          if (effects.rnd() < 0.7) spawnSmoke(effects, bx, by, 1, car.offTrack ? 'dust' : 'smoke');
         }
-        if (car.offTrack && car.speed > 200 && Math.random() < 0.5) {
-          spawnSmoke(effects, car.x, car.y, 1);
+        if (car.offTrack && car.speed > 200 && effects.rnd() < 0.5) {
+          spawnSmoke(effects, car.x, car.y, 1, 'dust');
         }
-        if (session.boosting && car.isPlayer && Math.random() < 0.8) {
+        // Launch wheelspin: the first second off the line, thin smoke at
+        // the rear wheels of every car that just launched.
+        if (session.raceTime < 1 && car.speed > 120 && car.speed < 340 && effects.rnd() < 0.25) {
+          const bx = car.x - Math.cos(car.angle) * 30;
+          const by = car.y - Math.sin(car.angle) * 30;
+          spawnSmoke(effects, bx, by, 1, dustTint);
+        }
+        if (session.boosting && car.isPlayer && effects.rnd() < 0.8) {
           spawnFlame(effects, car.x - Math.cos(car.angle) * 32, car.y - Math.sin(car.angle) * 32, car.angle);
         }
       }
@@ -190,7 +214,7 @@ export function startApexFoundry(canvas) {
       for (let i = 0; i < session.cars.length; i++) {
         for (let j = i + 1; j < session.cars.length; j++) {
           const a = session.cars[i], b = session.cars[j];
-          if (Math.hypot(a.x - b.x, a.y - b.y) < 58 && Math.random() < 0.3) {
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 72 && effects.rnd() < 0.3) {
             spawnSparks(effects, (a.x + b.x) / 2, (a.y + b.y) / 2, 4);
           }
         }
@@ -199,14 +223,14 @@ export function startApexFoundry(canvas) {
     stepParticles(effects, dt);
     updateCamera(camera, player, view.w, view.h, dt);
     if (session.shake > 0) {
-      camera.x += (Math.random() - 0.5) * session.shake * 26;
-      camera.y += (Math.random() - 0.5) * session.shake * 26;
+      camera.x += (effects.rnd() - 0.5) * session.shake * 26;
+      camera.y += (effects.rnd() - 0.5) * session.shake * 26;
     }
-    // Screenshot mode: after ~50 simulated frames the scene is alive;
+    // Screenshot mode: after its warm-up frames the scene is alive;
     // freeze the loop so the capture is stable.
     if (state.shot) {
       state.shotFrames++;
-      if (state.shotFrames >= 50) {
+      if (state.shotFrames >= state.shotWarmup) {
         window.__apexShotDone = true;
       }
     }
@@ -217,8 +241,8 @@ export function startApexFoundry(canvas) {
     const player = session.cars[session.playerIndex];
     ctx.clearRect(0, 0, view.w, view.h);
     renderWorld(ctx, state.track, effects, camera, view);
-    renderCars(ctx, session.cars, effects, camera, view, t);
-    renderSpeedLines(ctx, player, camera, view);
+    renderCars(ctx, session.cars, effects, camera, view, t, state.track);
+    renderSpeedLines(ctx, player, camera, view, session.boosting);
     if (session.phase !== 'finished') renderHud(ctx, session, view, input);
     else renderResults(ctx, session, view, input);
   }

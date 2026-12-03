@@ -1,17 +1,22 @@
-// demo.js — Deterministic screenshot scenarios for Apex Foundry.
+// demo.js — Deterministic screenshot scenarios for Apex Foundry v3.
 //
 // `?shot=cover|start|drift|finish` runs the real game with a seeded PRNG
 // and a scripted timeline, then freezes at the decisive moment. Nothing is
 // composited: every pixel comes from the game's own render loop, so the
 // screenshots are honest renders of the shipped code.
 //
-//   cover  — lap 2, mid-pack fight on the harbour straight, drift smoke,
-//            finish gantry in frame, 214 km/h.
-//   start  — the grid under the 5-light gantry, 4th lamp lit.
-//   drift  — canyon hairpin, braking boards, a late-braker wide on gravel.
-//   finish — crossing the line on lap 3 with the results table up.
+//   cover  — Harbor noon, lap 3, tight 5-car duel at the finish gantry.
+//   start  — Sunset dusk, the GO! moment 0.6 s after the green lights.
+//   drift  — Foundry night, player counter-steering through the hairpin
+//            with one rival frozen in the gravel (it never drives back).
+//   finish — Sunset straight, the player crossing the line at 200+ km/h
+//            with the slim side results panel.
+//
+// Warm-up is short and controlled (8-50 frames per shot): enough to bake
+// skid marks and smoke, never enough for a staged car to drive away from
+// its mark. Every staged value comes from the shot seed, never unseeded randomness.
 
-import { buildTrack, pointAt, TRACKS } from './track.js';
+import { buildTrack, pointAt, TRACKS, hairpinIndex } from './track.js';
 import { CARS, RIVALS, makeCar, placeOnGrid } from './car.js';
 import { createRaceSession } from './race.js';
 
@@ -32,50 +37,62 @@ export function seededRandom(seed) {
 }
 
 // Build a race session staged for the requested shot. Returns {session,
-// freezeAt} where freezeAt is the race time (s) at which the frame is taken.
+// freezeAt, mode, warmup} where warmup is how many simulated frames run
+// before the capture freezes.
 export function buildShot(shot, seed) {
   const rnd = seededRandom(seed);
-  const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
   if (shot === 'start') {
-    const track = buildTrack(TRACKS[0]);
-    const cars = stageGrid(track, 0, 0, rnd);
+    // Sunset Oval at dusk: the grid under the gantry, lights already out
+    // 0.2 s into the 50-frame warm-up, so the capture lands ~0.6 s after
+    // GO! with the field launching at 85-115 km/h and start smoke behind
+    // every car. Never a dead 0 km/h grid again.
+    const track = buildTrack(TRACKS[1]);
+    const cars = stageGrid(track, 1, rnd);
     const session = createRaceSession(track, cars, 0);
     session.phase = 'countdown';
-    session.countdownT = 2.1; // 4 lamps lit
-    session.lightsOn = 4;
-    return { session, freezeAt: 0, mode: 'countdown' };
+    session.countdownT = 2.9; // lights go out 0.2 s into warm-up
+    session.lightsOn = 5;
+    return { session, freezeAt: 0, mode: 'countdown', warmup: 50, lookMul: 0.35 };
   }
   if (shot === 'drift') {
-    const track = buildTrack(TRACKS[1]);
-    const cars = stageGrid(track, 1, 1, rnd);
+    // Foundry Eight at night: the player counter-steers through the
+    // tightest hairpin while one rival sits frozen in the gravel outside
+    // it. The frozen car never gets AI input during warm-up, so the
+    // gravel story stays in the frame.
+    const track = buildTrack(TRACKS[2]);
+    const cars = stageGrid(track, 2, rnd);
     const session = createRaceSession(track, cars, 0);
+    const cornerS = tightestCornerS(track);
     return stageMidRace(session, track, {
-      lap: 2, playerS: 0.42, spread: 0.012, playerSpeed: 520,
-      driftPlayer: true, wideAi: 2, freezeAt: 0,
+      lap: 2, playerS: cornerS - 0.02, spread: 0.009, playerSpeed: 520,
+      driftPlayer: true, driftAngle: 0.28, wideAi: 2, freezeAt: 0, warmup: 14,
     });
   }
   if (shot === 'finish') {
-    const track = buildTrack(TRACKS[2]);
-    const cars = stageGrid(track, 2, 3, rnd);
+    // Sunset straight: the player has just crossed the checkered line at
+    // 200+ km/h on lap 3, rivals a bumper behind, slim results panel right.
+    const track = buildTrack(TRACKS[1]);
+    const cars = stageGrid(track, 3, rnd);
     const session = createRaceSession(track, cars, 0);
     return stageMidRace(session, track, {
-      lap: 3, playerS: 0.995, spread: 0.006, playerSpeed: 600,
-      driftPlayer: false, wideAi: -1, freezeAt: 0, finishNow: true,
+      lap: 3, playerS: 0.995, spread: 0.006, playerSpeed: 610,
+      driftPlayer: false, wideAi: -1, freezeAt: 0, finishNow: true, warmup: 8,
     });
   }
-  // Default: cover. Player at 96.5% of lap 2, charging at the finish gantry
-  // with the field right behind — line, cars, lap, speed all in one frame.
+  // Default: cover. Harbor Loop at noon, lap 3, a 5-car pack charging at
+  // the finish gantry — line, cars, lap, speed and minimap in one frame.
   const track = buildTrack(TRACKS[0]);
-  const cars = stageGrid(track, 0, 0, rnd);
+  const cars = stageGrid(track, 0, rnd);
   const session = createRaceSession(track, cars, 0);
   return stageMidRace(session, track, {
-    lap: 2, playerS: 0.965, spread: 0.010, playerSpeed: 640,
-    driftPlayer: true, wideAi: 3, freezeAt: 0,
+    lap: 3, playerS: 0.93, spread: 0.016, playerSpeed: 640,
+    driftPlayer: true, driftAngle: 0.28, wideAi: 3, freezeAt: 0, warmup: 50,
   });
 }
 
-function stageGrid(track, trackIdx, carIdx, rnd) {
-  void trackIdx;
+function stageGrid(track, carIdx, rnd) {
+  void track;
+  void rnd;
   const player = makeCar(CARS[carIdx], true);
   const cars = [player];
   for (let i = 0; i < 5; i++) {
@@ -85,12 +102,19 @@ function stageGrid(track, trackIdx, carIdx, rnd) {
   return cars;
 }
 
+// Arc position (0..1) of the hairpin: the tightest real corner, away from
+// the start line and (on the figure-eight) away from the crossing pinch.
+function tightestCornerS(track) {
+  return track.cum[hairpinIndex(track)] / track.length;
+}
+
 // Place the field mid-race: the player at playerS of the lap, rivals spread
 // around, all moving at race speed; optionally the player drifting and one
-// rival wide on the gravel. The session is then simulated a few frames so
-// skid marks, smoke and speed lines exist in the frame.
+// rival wide on the gravel, frozen there for the whole warm-up. The session
+// is then simulated a few frames so skid marks, smoke and speed lines exist
+// in the frame.
 function stageMidRace(session, track, opts) {
-  const { lap, playerS, spread, playerSpeed, driftPlayer, wideAi, finishNow } = opts;
+  const { lap, playerS, spread, playerSpeed, driftPlayer, driftAngle, wideAi, finishNow, warmup } = opts;
   const cars = session.cars;
   const L = track.length;
   cars.forEach((car, i) => {
@@ -110,15 +134,19 @@ function stageMidRace(session, track, opts) {
     car.speed = v;
     if (i === 0 && driftPlayer) {
       car.drifting = true;
-      car.angle = p.angle + 0.15; // tail slightly out, mid-drift
+      car.angle = p.angle + (driftAngle || 0.15); // tail out, mid-drift
     }
     if (i === wideAi) {
-      // Late braker: wide of the apex, on the gravel.
+      // Late braker: wide of the apex, on the gravel — and FROZEN there.
+      // stepRace skips frozen cars, so the warm-up can never drive this
+      // car back onto the asphalt (the v1 drift-shot bug).
       const lx = -Math.sin(p.angle), ly = Math.cos(p.angle);
       car.x += lx * 210;
       car.y += ly * 210;
       car.lateral = 210;
       car.offTrack = true;
+      car.frozen = true;
+      car.angle = p.angle + 0.12;
     }
   });
   session.phase = 'racing';
@@ -140,7 +168,7 @@ function stageMidRace(session, track, opts) {
     session.message = 'FINISH!';
     session.messageT = 2.5;
   }
-  return { session, freezeAt: 0, mode: finishNow ? 'finished' : 'racing' };
+  return { session, freezeAt: 0, mode: finishNow ? 'finished' : 'racing', warmup: warmup ?? 50 };
 }
 
 function placeCarAt(car, track, s, slot) {
